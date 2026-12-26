@@ -295,8 +295,21 @@ prepare_upstream_source() (
     local kernel_ver="$1" download_url="$2"
     local name="linux-$kernel_ver"
     cd "$WORK_DIR" || exit 1
-    local tarball="$PWD/$name.tar.xz" src_dir="$PWD/$name"
-    local stage
+    local work_root="$PWD"
+    local tarball="$work_root/$name.tar.xz" src_dir="$work_root/$name"
+    local stage="" backup_dir="" previous=""
+
+    cleanup() {
+        local restore_failed=0
+        if [ -n "$previous" ] && [ -d "$previous" ] && [ ! -e "$src_dir" ]; then
+            mv -T -- "$previous" "$src_dir" || restore_failed=1
+        fi
+        [ -n "$stage" ] && rm -rf -- "$stage"
+        if [ "$restore_failed" -eq 0 ] && [ -n "$backup_dir" ]; then
+            rm -rf -- "$backup_dir"
+        fi
+    }
+    trap cleanup EXIT
 
     if [ -s "$tarball" ] && [ -d "$src_dir" ] && [ -r "$src_dir" ] && [ -x "$src_dir" ] \
        && [ -f "$src_dir/Makefile" ] && [ -r "$src_dir/Makefile" ]; then
@@ -304,8 +317,7 @@ prepare_upstream_source() (
         return 0
     fi
 
-    stage=$(mktemp -d "$PWD/.$name.XXXXXXXX") || exit 1
-    trap 'rm -rf -- "$stage"' EXIT
+    stage=$(mktemp -d "$work_root/.$name.XXXXXXXX") || exit 1
     cd "$stage" || exit 1
 
     if [ ! -s "$tarball" ]; then
@@ -323,7 +335,9 @@ prepare_upstream_source() (
     if [ -d "$src_dir" ] && { [ ! -r "$src_dir" ] || [ ! -x "$src_dir" ] \
        || [ ! -f "$src_dir/Makefile" ] || [ ! -r "$src_dir/Makefile" ]; }; then
         warn "Incomplete source directory: $src_dir; re-extracting"
-        mv -T -- "$src_dir" "$stage/incomplete" || exit 1
+        backup_dir=$(mktemp -d "$work_root/.$name.backup.XXXXXXXX") || exit 1
+        previous="$backup_dir/$name"
+        mv -T -- "$src_dir" "$previous" || exit 1
     fi
 
     if [ ! -d "$src_dir" ]; then

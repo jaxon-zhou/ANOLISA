@@ -107,6 +107,53 @@ class BuildKernelSourceCacheTest(unittest.TestCase):
             self.assertFalse((source / "broken").exists())
             self.assertEqual(logs.read_text(encoding="utf-8").splitlines(), ["wget", "tar"])
 
+    def test_failed_reextract_preserves_previous_tree_and_config(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            work = root / "cache with spaces"
+            work.mkdir()
+            tarball = work / "linux-6.13.4.tar.xz"
+            tarball.write_text("bad-archive", encoding="utf-8")
+            source = work / "linux-6.13.4"
+            source.mkdir()
+            (source / ".config").write_text("CONFIG_KEEP=y\n", encoding="utf-8")
+            (source / "saved").write_text("old-tree", encoding="utf-8")
+            logs = root / "calls.log"
+            harness = f"""
+                set -euo pipefail
+                source "{SCRIPT}"
+                WORK_DIR="{work}"
+                LOG_FILE="{logs}"
+                wget() {{ echo wget >> "{logs}"; return 1; }}
+                tar() {{
+                    echo "tar $*" >> "{logs}"
+                    mkdir -p linux-6.13.4
+                    printf 'partial' > linux-6.13.4/partial
+                    return 1
+                }}
+                prepare_upstream_source "6.13.4" "https://cdn.kernel.org/example/linux-6.13.4.tar.xz"
+            """
+            result = subprocess.run(
+                ["/bin/bash", "-c", harness],
+                text=True,
+                capture_output=True,
+                timeout=30,
+                check=False,
+            )
+
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Failed to extract kernel archive", result.stdout + result.stderr)
+            self.assertEqual((source / ".config").read_text(encoding="utf-8"), "CONFIG_KEEP=y\n")
+            self.assertEqual((source / "saved").read_text(encoding="utf-8"), "old-tree")
+            self.assertFalse((source / "partial").exists())
+            log_lines = logs.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(log_lines), 1)
+            self.assertTrue(log_lines[0].startswith("tar -xf "))
+            self.assertEqual(
+                sorted(path.name for path in work.iterdir()),
+                ["linux-6.13.4", "linux-6.13.4.tar.xz"],
+            )
+
 
     @unittest.skipUnless(
         os.name == "posix" and hasattr(os, "geteuid") and os.geteuid() != 0,
