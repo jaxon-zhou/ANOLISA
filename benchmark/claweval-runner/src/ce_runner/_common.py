@@ -315,8 +315,11 @@ def init_config_defaults(config_path: str | Path | None = None):
 
 
 def _load_yaml_mapping(path: str, *, allow_empty: bool = False) -> dict:
-    with open(path, encoding="utf-8") as f:
-        value = yaml.safe_load(f)
+    try:
+        with open(path, encoding="utf-8") as f:
+            value = yaml.safe_load(f)
+    except RecursionError as exc:
+        raise ValueError(f"YAML file {path} is nested too deeply") from exc
     if value is None and allow_empty:
         return {}
     if not isinstance(value, dict):
@@ -662,6 +665,10 @@ def load_config_for_update(config_path: str | Path) -> Any:
             )
         except (json.JSONDecodeError, UnicodeDecodeError):
             raise
+        except RecursionError as exc:
+            raise ValueError(
+                f"cannot update OpenClaw config {config_path}: it is nested too deeply"
+            ) from exc
         except ValueError as exc:
             raise ValueError(f"cannot update OpenClaw config {config_path}: {exc}") from None
 
@@ -676,7 +683,8 @@ def atomic_write_config(config_path: str | Path, config: dict) -> None:
     Preserves symlinks and existing permission bits, and atomically refreshes
     ``.last-good`` and ``.bak`` at ``0o600`` to prevent stale backup recovery.
 
-    Raises ValueError for NaN or Infinity before touching any of the files.
+    Raises ValueError for NaN, Infinity, or deeply nested values before touching
+    any of the files.
     """
     import stat
     import tempfile
@@ -685,8 +693,13 @@ def atomic_write_config(config_path: str | Path, config: dict) -> None:
     target = link_path.resolve()
     target_str = str(target)
     config_dir = str(target.parent)
+    try:
+        data = json.dumps(config, indent=2, ensure_ascii=False, allow_nan=False)
+    except RecursionError as exc:
+        raise ValueError(
+            f"cannot write OpenClaw config {config_path}: it is nested too deeply"
+        ) from exc
     os.makedirs(config_dir, exist_ok=True)
-    data = json.dumps(config, indent=2, ensure_ascii=False, allow_nan=False)
     existing_mode: int | None = None
     try:
         existing_mode = stat.S_IMODE(target.stat().st_mode)

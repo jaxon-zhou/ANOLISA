@@ -97,8 +97,11 @@ def load_task_info(task_id: str, tasks_dir: str, *, selected: dict | None = None
     yaml_path = _resolve_task_manifest(task_id, tasks_dir)
     if yaml_path is None:
         return {"task_id": task_id, "error": "task.yaml not found"}
-    with yaml_path.open(encoding="utf-8") as file:
-        data = yaml.safe_load(file)
+    try:
+        with yaml_path.open(encoding="utf-8") as file:
+            data = yaml.safe_load(file)
+    except RecursionError as exc:
+        raise ValueError(f"Task manifest {yaml_path} is nested too deeply") from exc
     if not isinstance(data, dict):
         return {"task_id": task_id, "error": "task.yaml must contain a mapping"}
     return project_task(task_id, data)
@@ -133,8 +136,11 @@ def index_report_tasks(tasks_dir: str, task_ids: set[str]) -> dict:
             )
             if manifest_path is None:
                 continue
-            with manifest_path.open(encoding="utf-8") as stream:
-                data = yaml.safe_load(stream)
+            try:
+                with manifest_path.open(encoding="utf-8") as stream:
+                    data = yaml.safe_load(stream)
+            except RecursionError as exc:
+                raise ValueError(f"Task manifest {manifest_path} is nested too deeply") from exc
         except (ValueError, RuntimeError, yaml.YAMLError, UnicodeDecodeError, OSError):
             if dir_name in task_ids:
                 raise

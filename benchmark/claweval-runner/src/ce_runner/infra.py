@@ -214,8 +214,13 @@ def restart_gateway(config_path: str, gateway_port: int):
     config_path_str = str(resolved_config)
     if not os.path.dirname(config_path_str):
         config_path_str = os.path.abspath(config_path_str)
-    with open(config_path_str, encoding="utf-8") as f:
-        config = json.load(f)
+    try:
+        with open(config_path_str, encoding="utf-8") as f:
+            config = json.load(f)
+    except RecursionError as exc:
+        raise ValueError(
+            f"cannot read OpenClaw config {config_path_str}: it is nested too deeply"
+        ) from exc
     gateway = _gateway_settings(config)
     env = _gateway_env()
     _check_user_bus(env)

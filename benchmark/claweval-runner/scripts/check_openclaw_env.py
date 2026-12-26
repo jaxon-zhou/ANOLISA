@@ -307,10 +307,11 @@ def _load_config(
             config = _load_json_noting_rewrite_problems(
                 f, [] if rewrite_problems is None else rewrite_problems
             )
-    except (UnicodeDecodeError, json.JSONDecodeError, OSError) as exc:
+    except (UnicodeDecodeError, json.JSONDecodeError, OSError, RecursionError) as exc:
         kind = (
             "not valid UTF-8" if isinstance(exc, UnicodeDecodeError)
             else "invalid JSON" if isinstance(exc, json.JSONDecodeError)
+            else "nested too deeply" if isinstance(exc, RecursionError)
             else "unreadable"
         )
         return None, f"config is {kind} ({resolved_config}): {exc}"

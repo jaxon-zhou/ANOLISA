@@ -145,7 +145,7 @@ def resolve_input(args) -> Path:
                     traces = Path.cwd() / traces
             else:
                 traces = config_path.parent / "traces"
-        except (OSError, ValueError, yaml.YAMLError) as error:
+        except (OSError, ValueError, yaml.YAMLError, RecursionError) as error:
             print(f"Error reading {config_path}: {error}", file=sys.stderr)
             sys.exit(1)
 
