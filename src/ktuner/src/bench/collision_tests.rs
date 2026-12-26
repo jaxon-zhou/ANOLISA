@@ -95,3 +95,87 @@ fn scratch_collisions_leave_existing_files_and_links_untouched() {
     fs::remove_dir_all(root).unwrap();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+#[test]
+fn file_size_limit_signal_does_not_leave_scratch_files() {
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+
+    const CHILD: &str = "KTUNER_SCRATCH_FSIZE_CHILD";
+    if let Ok(mode) = std::env::var(CHILD) {
+        let cwd = std::env::current_dir().unwrap();
+        // Never run the fixture against a fallback directory outside this sandbox.
+        assert_eq!(bench_io_dir(), cwd.to_string_lossy());
+        if mode == "latency" {
+            let _ = bench_io_latency();
+        } else {
+            let _ = bench_io_throughput();
+        }
+        return;
+    }
+
+    let base = if std::path::Path::new("/var/tmp").is_dir() && !is_tmpfs("/var/tmp") {
+        "/var/tmp".to_string()
+    } else {
+        bench_io_dir()
+    };
+    if is_tmpfs(&base) {
+        eprintln!("skipping file-size fixtures: no disk-backed benchmark directory");
+        return;
+    }
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root =
+        std::path::Path::new(&base).join(format!(".fsize-fixture-{}-{unique}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    for (mode, limit_mib) in [("latency", 1u64), ("throughput", 8u64)] {
+        let dir = root.join(mode);
+        fs::create_dir(&dir).unwrap();
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "bench::collision_tests::file_size_limit_signal_does_not_leave_scratch_files",
+                "--nocapture",
+            ])
+            .current_dir(&dir)
+            .env(CHILD, mode);
+        unsafe {
+            command.pre_exec(move || {
+                let core = libc::rlimit {
+                    rlim_cur: 0,
+                    rlim_max: 0,
+                };
+                if libc::setrlimit(libc::RLIMIT_CORE, &core) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                let fsize = libc::rlimit {
+                    rlim_cur: limit_mib << 20,
+                    rlim_max: limit_mib << 20,
+                };
+                if libc::setrlimit(libc::RLIMIT_FSIZE, &fsize) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                libc::signal(libc::SIGXFSZ, libc::SIG_DFL);
+                Ok(())
+            });
+        }
+        let output = command.output().unwrap();
+        assert_eq!(
+            output.status.signal(),
+            Some(libc::SIGXFSZ),
+            "{mode} child was not stopped by SIGXFSZ: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let leftovers: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "{mode} left scratch files behind: {leftovers:?}"
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
+}

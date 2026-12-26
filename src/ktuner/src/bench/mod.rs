@@ -279,9 +279,12 @@ fn bench_io_latency() -> Result<BenchResult> {
         .open(path)
         .with_context(|| format!("create benchmark scratch file {path}"))?;
 
-    let data = [0u8; 4096];
-
     let _cleanup = RemoveOnDrop(path);
+    // Unlink while the handle stays open so a fatal signal cannot leave the
+    // file behind; the kernel keeps the inode alive until the handle closes.
+    std::fs::remove_file(path).with_context(|| format!("unlink benchmark scratch file {path}"))?;
+
+    let data = [0u8; 4096];
 
     // Warm up
     file.write_all(&data)?;
@@ -322,6 +325,9 @@ fn bench_io_throughput() -> Result<BenchResult> {
         .with_context(|| format!("create benchmark scratch file {path}"))?;
 
     let _cleanup = RemoveOnDrop(path);
+    // Unlink while the handle stays open so a fatal signal cannot leave the
+    // file behind; the kernel keeps the inode alive until the handle closes.
+    std::fs::remove_file(path).with_context(|| format!("unlink benchmark scratch file {path}"))?;
 
     let start = Instant::now();
     for _ in 0..blocks {
