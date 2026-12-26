@@ -1585,7 +1585,9 @@ setup_path() {
                 log_warn "Skipping $SHELL_CONFIG: not a regular file"
                 continue
             fi
-            if ! grep -v '^[[:space:]]*#' "$SHELL_CONFIG" 2>/dev/null | grep -qE '(^|[[:space:];&|(])PATH=[^#;&|]*/\.local/bin/?($|\\$|[:;"'\''[:space:]&#|)$])'; then
+            # Only an entry that actually resolves to ~/.local/bin counts;
+            # lookalikes such as /opt/foo/.local/bin or $HOME/tools/.local/bin must not.
+            if ! grep -v '^[[:space:]]*#' "$SHELL_CONFIG" 2>/dev/null | grep -qE '(^|[[:space:];&|(])PATH=([^#;&|]*[:="'\''[:space:]])?(\$HOME|\$\{HOME\}|~|/root|/home/[^/:[:space:]"'\'';&|=]+|/Users/[^/:[:space:]"'\'';&|=]+)/\.local/bin/?($|\\$|[:;"'\''[:space:]&#|)$])'; then
                 if [ -e "$SHELL_CONFIG" ] && [ ! -w "$SHELL_CONFIG" ]; then
                     log_warn "Could not update $SHELL_CONFIG; add ~/.local/bin to PATH there if needed."
                     continue
@@ -1608,7 +1610,7 @@ setup_path() {
         if [ "$IS_FISH" = "true" ]; then
             if { [ -e "$FISH_CONFIG" ] || [ -L "$FISH_CONFIG" ]; } && [ ! -f "$FISH_CONFIG" ]; then
                 log_warn "Skipping $FISH_CONFIG: not a regular file"
-            elif ! grep -v '^[[:space:]]*#' "$FISH_CONFIG" 2>/dev/null | grep -qE '(^|[[:space:];&|(])fish_add_path[[:space:]]+[^#;&|]*/\.local/bin/?($|\\$|["'\''[:space:];&#|)$])'; then
+            elif ! grep -v '^[[:space:]]*#' "$FISH_CONFIG" 2>/dev/null | grep -qE '(^|[[:space:];&|(])fish_add_path[[:space:]]+([^#;&|]*[[:space:]="'\''(])?(\$HOME|\$\{HOME\}|~|/root|/home/[^/:[:space:]"'\'';&|=]+|/Users/[^/:[:space:]"'\'';&|=]+)/\.local/bin/?($|\\$|["'\''[:space:];&#|)$])'; then
                 if [ ! -w "$FISH_CONFIG" ] || [ ! -w "$(dirname "$FISH_CONFIG")" ]; then
                     log_warn "Could not update $FISH_CONFIG; add fish_add_path manually."
                 elif ! {

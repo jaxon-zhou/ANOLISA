@@ -18,7 +18,14 @@ BASH = shutil.which("bash") or "/bin/bash"
 
 
 class HermesPathExactMatchTest(unittest.TestCase):
-    def _run_setup_path(self, home: Path, path_value: str, extra_env: dict[str, str] | None = None) -> tuple[str, str]:
+    def _run_setup_path(
+        self,
+        home: Path,
+        path_value: str,
+        extra_env: dict[str, str] | None = None,
+        shell: str = "/bin/bash",
+        bashrc_text: str = "# existing bashrc\n",
+    ) -> tuple[str, str]:
         source = SCRIPT.read_text(encoding="utf-8")
         helper_start = source.index("is_termux() {")
         helper_end = source.index(
@@ -28,7 +35,7 @@ class HermesPathExactMatchTest(unittest.TestCase):
         setup_start = source.index("setup_path() {")
         setup_function = source[setup_start : source.index("\n}", setup_start) + 2]
         bashrc = home / ".bashrc"
-        bashrc.write_text("# existing bashrc\n", encoding="utf-8")
+        bashrc.write_text(bashrc_text, encoding="utf-8")
         hermes_bin = home / "app" / "venv" / "bin" / "hermes"
         hermes_bin.parent.mkdir(parents=True)
         hermes_bin.write_text("#!/bin/sh\n", encoding="utf-8")
@@ -42,7 +49,7 @@ log_success() { echo "SUCCESS: $*"; }
         script += helpers + "\n" + setup_function + "\nsetup_path\n"
         env = {
             "HOME": str(home),
-            "SHELL": "/bin/bash",
+            "SHELL": shell,
             "PATH": path_value,
             "INSTALL_DIR": str(home / "app"),
             "USE_VENV": "true",
@@ -80,6 +87,80 @@ log_success() { echo "SUCCESS: $*"; }
             )
         self.assertIn("already on PATH", output)
         self.assertEqual(bashrc, "# existing bashrc\n")
+
+    def test_lookalike_path_prefix_does_not_skip_update(self) -> None:
+        entries = (
+            'export PATH="/opt/foo/.local/bin:$PATH"\n',
+            'export PATH="$HOME/tools/.local/bin:$PATH"\n',
+            'export PATH="/root/tools/.local/bin:$PATH"\n',
+        )
+        for entry in entries:
+            with self.subTest(entry=entry), tempfile.TemporaryDirectory() as directory:
+                home = Path(directory)
+                output, bashrc = self._run_setup_path(
+                    home, f"{home}/Xlocal/bin:{os.environ['PATH']}", bashrc_text=entry
+                )
+                self.assertNotIn("already on PATH", output)
+                self.assertTrue(bashrc.startswith(entry), bashrc)
+                self.assertIn('export PATH="$HOME/.local/bin:$PATH"', bashrc)
+
+    def test_equivalent_local_bin_entries_are_recognized(self) -> None:
+        entries = (
+            'export PATH="$HOME/.local/bin:$PATH"\n',
+            'export PATH="${HOME}/.local/bin:$PATH"\n',
+            'export PATH="~/.local/bin:$PATH"\n',
+            'export PATH="/home/alice/.local/bin:$PATH"\n',
+            'export PATH="/Users/alice/.local/bin:$PATH"\n',
+            'export PATH="/root/.local/bin:$PATH"\n',
+            'export PATH="$PATH:$HOME/.local/bin"\n',
+            'export PATH=/home/alice/.local/bin\n',
+        )
+        for entry in entries:
+            with self.subTest(entry=entry), tempfile.TemporaryDirectory() as directory:
+                home = Path(directory)
+                output, bashrc = self._run_setup_path(
+                    home, f"{home}/Xlocal/bin:{os.environ['PATH']}", bashrc_text=entry
+                )
+                self.assertNotIn(f"Added ~/.local/bin to PATH in {home / '.bashrc'}", output)
+                self.assertEqual(bashrc, entry)
+
+    def test_fish_lookalike_and_real_local_bin_entries(self) -> None:
+        lookalikes = (
+            "fish_add_path /opt/foo/.local/bin\n",
+            'fish_add_path "$HOME/tools/.local/bin"\n',
+            "fish_add_path /home/alice/.local/bin-custom\n",
+        )
+        for entry in lookalikes:
+            with self.subTest(entry=entry), tempfile.TemporaryDirectory() as directory:
+                home = Path(directory)
+                fish_config = home / ".config" / "fish" / "config.fish"
+                fish_config.parent.mkdir(parents=True)
+                fish_config.write_text(entry, encoding="utf-8")
+                output, _ = self._run_setup_path(
+                    home, f"{home}/Xlocal/bin:{os.environ['PATH']}", shell="/bin/fish"
+                )
+                updated = fish_config.read_text(encoding="utf-8")
+                self.assertNotIn("already on PATH", output)
+                self.assertIn('fish_add_path "$HOME/.local/bin"', updated)
+        real_entries = (
+            'fish_add_path "$HOME/.local/bin"\n',
+            "fish_add_path ~/.local/bin\n",
+            "fish_add_path /home/alice/.local/bin\n",
+            "fish_add_path /Users/alice/.local/bin\n",
+            "fish_add_path /root/.local/bin\n",
+            "fish_add_path -p $HOME/.local/bin\n",
+        )
+        for entry in real_entries:
+            with self.subTest(entry=entry), tempfile.TemporaryDirectory() as directory:
+                home = Path(directory)
+                fish_config = home / ".config" / "fish" / "config.fish"
+                fish_config.parent.mkdir(parents=True)
+                fish_config.write_text(entry, encoding="utf-8")
+                output, _ = self._run_setup_path(
+                    home, f"{home}/Xlocal/bin:{os.environ['PATH']}", shell="/bin/fish"
+                )
+                self.assertNotIn(f"Added ~/.local/bin to PATH in {fish_config}", output)
+                self.assertEqual(fish_config.read_text(encoding="utf-8"), entry)
 
     def test_install_node_only_prepends_managed_bin_after_successful_probe(self) -> None:
         source = SCRIPT.read_text(encoding="utf-8")
