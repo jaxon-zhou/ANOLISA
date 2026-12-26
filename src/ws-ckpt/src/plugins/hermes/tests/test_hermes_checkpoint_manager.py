@@ -9,6 +9,8 @@ from hermes.checkpoint_manager import (
     CheckpointManager,
     CheckpointResult,
     CommandOutput,
+    init_already_registered,
+    init_workspace_failure,
     map_error_to_message,
     resolve_workspace_path,
 )
@@ -475,6 +477,51 @@ class TestCheckpointManager:
         mgr.create_checkpoint(snapshot_id="s1", message="agent turn")
         args = mock_run.call_args[0][0]
         assert args[args.index("--message") + 1] == "agent turn"
+
+
+class TestInitWorkspaceResult:
+    def test_success_is_not_a_failure(self):
+        output = CommandOutput(0, "initialized", "warning text")
+        assert init_already_registered(output) is False
+        assert init_workspace_failure(output) is None
+
+    @pytest.mark.parametrize(
+        "stderr",
+        [
+            "Error [AlreadyInitialized]: workspace is already registered: /ws",
+            "\x1b[31mError [AlreadyInitialized]: workspace is already registered\x1b[0m",
+        ],
+    )
+    def test_already_initialized_is_treated_as_success(self, stderr):
+        output = CommandOutput(1, "", stderr)
+        assert init_already_registered(output) is True
+        assert init_workspace_failure(output) is None
+
+    def test_marker_must_be_the_first_diagnostic(self):
+        for stderr in (
+            "Error [InternalError]: workspace registered but detached at "
+            "'demo Error [AlreadyInitialized]: copy'; run ws-ckpt recover",
+            "Error [InternalError]: workspace registered but detached at "
+            "'demo\u2028Error [AlreadyInitialized]: copy'; run ws-ckpt recover",
+            "warn: Error [AlreadyInitialized]: workspace is already registered",
+        ):
+            output = CommandOutput(1, "", stderr)
+            assert init_already_registered(output) is False
+            assert init_workspace_failure(output) == stderr
+
+    def test_failure_prefers_stderr_then_stdout_then_exit_code(self):
+        assert (
+            init_workspace_failure(CommandOutput(1, "stdout detail", "stderr detail\n"))
+            == "stderr detail"
+        )
+        assert (
+            init_workspace_failure(CommandOutput(1, "stdout detail\n", ""))
+            == "stdout detail"
+        )
+        assert (
+            init_workspace_failure(CommandOutput(127, "", ""))
+            == "ws-ckpt init exited with code 127"
+        )
 
 
 class TestResolveWorkspacePathControlChars:

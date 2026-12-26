@@ -13,7 +13,7 @@ from typing import Any
 import hermes
 import pytest
 from hermes import checkpoint_manager, cron, tools
-from hermes.checkpoint_manager import CheckpointManager
+from hermes.checkpoint_manager import CheckpointManager, CommandOutput
 from hermes.config import HermesPluginConfig
 
 
@@ -82,6 +82,11 @@ def config_harness(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> ConfigHar
     monkeypatch.setattr(cron, "_read_crontab", lambda: list(harness.lines))
     monkeypatch.setattr(cron, "_write_crontab", harness.write_cron)
     monkeypatch.setattr(cron.shutil, "which", lambda _command: "/usr/bin/ws-ckpt")
+    monkeypatch.setattr(
+        CheckpointManager,
+        "init_workspace",
+        lambda self, workspace=None: CommandOutput(0, "initialized", ""),
+    )
     monkeypatch.setattr(tools, "_run_ws_ckpt_cmd", harness.run_command)
     return harness
 

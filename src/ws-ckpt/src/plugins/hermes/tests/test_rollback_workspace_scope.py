@@ -438,6 +438,7 @@ def test_start_and_end_recover_from_lookup_errors_without_replaying_old_turn(
 
     assert adapter.rollback(adapter.default)["success"]
     hooks["pre_llm_call"](user_message="failed turn msg", session_id="conv-a")
+    previous_calls = len(adapter.calls)
     with monkeypatch.context() as mp:
         if mode == "timeout":
 
@@ -451,7 +452,9 @@ def test_start_and_end_recover_from_lookup_errors_without_replaying_old_turn(
 
         hooks["on_session_start"]()
     assert adapter.manager.config.auto_checkpoint is True
-    assert not any(argv[1] in ("init", "checkpoint") for argv in adapter.calls)
+    assert not any(
+        argv[1] in ("init", "checkpoint") for argv in adapter.calls[previous_calls:]
+    )
 
     # The recovered turn still honors the pending rollback marker.
     adapter.state.status_fail = False

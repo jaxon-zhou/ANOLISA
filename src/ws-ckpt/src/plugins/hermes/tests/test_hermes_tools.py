@@ -12,7 +12,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from hermes.checkpoint_manager import get_manager
+from hermes.checkpoint_manager import CommandOutput, get_manager
 from hermes.tools import (
     _parse_workspace_policy_json,
     _render_workspace_policy,
@@ -861,10 +861,12 @@ class TestHandleWsCkptConfig:
         mgr = MagicMock()
         # Cron migration resolves the previous workspace as a real selector.
         mgr.config.workspace = "/old"
+        mgr.init_workspace.return_value = CommandOutput(0, "initialized", "")
         mock_mgr.return_value = mgr
         result = json.loads(handle_ws_ckpt_config({"action": "update", "key": "workspace", "value": "/new"}))
         assert result["success"] is True
         assert "/new" in result["output"]
+        mgr.init_workspace.assert_called_once_with(workspace="/new")
 
     @patch("hermes.tools._persist_plugin_yaml", return_value="error")
     @patch("hermes.tools.get_manager")
@@ -872,6 +874,7 @@ class TestHandleWsCkptConfig:
         mock_mgr.return_value = MagicMock()
         result = json.loads(handle_ws_ckpt_config({"action": "update", "key": "workspace", "value": "/new"}))
         assert result["success"] is False
+        mock_mgr.return_value.init_workspace.assert_not_called()
 
     @patch("hermes.cron.CrontabManager.migrate", return_value=[])
     @patch("hermes.tools._persist_plugin_yaml", return_value="")
@@ -883,6 +886,7 @@ class TestHandleWsCkptConfig:
         assert result["success"] is False
         assert "Refused" in result["error"]
         mock_mgr.return_value.set_workspace.assert_not_called()
+        mock_mgr.return_value.init_workspace.assert_not_called()
         mock_migrate.assert_not_called()
         _persist.assert_not_called()
 
@@ -941,12 +945,14 @@ class TestHandleWsCkptConfig:
         mgr = MagicMock()
         mgr.config.workspace = "/old"
         mgr.config.cron_schedules = ["0 * * * *"]
+        mgr.init_workspace.return_value = CommandOutput(0, "", "")
         mock_mgr.return_value = mgr
         result = json.loads(handle_ws_ckpt_config({"action": "update", "key": "workspace", "value": "  /new  "}))
         assert result["success"] is True
         _persist.assert_called_once_with(workspace="/new", cronSchedules=["0 * * * *"])
         mgr.set_workspace.assert_called_once_with("/new")
         mock_migrate.assert_called_once_with("/old", "/new", ["0 * * * *"])
+        mgr.init_workspace.assert_called_once_with(workspace="/new")
 
     # --- cronSchedules ---
     def test_cronSchedules_no_value(self):
@@ -1162,6 +1168,7 @@ class TestHandleWsCkptConfig:
         mock_mgr = MagicMock()
         mock_mgr.config.workspace = "/old"
         mock_mgr.config.cron_schedules = ["0 * * * *"]
+        mock_mgr.init_workspace.return_value = CommandOutput(0, "", "")
         with (
             patch("hermes.tools.get_manager", return_value=mock_mgr),
             patch("hermes.tools._persist_plugin_yaml", return_value=""),
@@ -1181,6 +1188,7 @@ class TestHandleWsCkptConfig:
         assert f"`rmdir {lock_dir}`" in output
         assert "crontab -e" not in output
         assert "manual retry" not in output
+        assert "workspace setup failed" not in output
 
     @patch("hermes.tools._persist_plugin_yaml", return_value="save error")
     @patch("hermes.tools.get_manager")
@@ -1207,6 +1215,144 @@ class TestHandleWsCkptConfig:
         result = json.loads(handle_ws_ckpt_config({"action": "set", "key": "workspace"}))
         assert result["success"] is False
         assert "requires" in result["error"]
+
+
+# ---------------------------------------------------------------------------
+# Workspace update initialization
+# ---------------------------------------------------------------------------
+
+
+class TestWorkspaceUpdateInitialization:
+    @staticmethod
+    def _update_workspace(tmp_path, init_output, migrate_warnings=None):
+        old_dir = tmp_path / "old"
+        new_dir = tmp_path / "new"
+        old_dir.mkdir()
+        new_dir.mkdir()
+        mgr = MagicMock()
+        mgr.config.workspace = str(old_dir)
+        mgr.config.cron_schedules = ["0 * * * *"]
+        mgr.init_workspace.return_value = init_output
+        with (
+            patch("hermes.tools.get_manager", return_value=mgr),
+            patch("hermes.tools._persist_plugin_yaml", return_value="") as persist,
+            patch(
+                "hermes.cron.CrontabManager.migrate",
+                return_value=list(migrate_warnings or []),
+            ) as migrate,
+        ):
+            result = json.loads(
+                handle_ws_ckpt_config(
+                    {"action": "update", "key": "workspace", "value": str(new_dir)}
+                )
+            )
+        return result, mgr, old_dir, new_dir, persist, migrate
+
+    def test_workspace_update_initializes_resolved_path(self, tmp_path):
+        result, mgr, old_dir, new_dir, persist, migrate = self._update_workspace(
+            tmp_path, CommandOutput(exit_code=0, stdout="initialized", stderr="")
+        )
+
+        assert result["success"] is True
+        assert result["output"] == f"Config updated: workspace = {new_dir}"
+        persist.assert_called_once_with(
+            workspace=str(new_dir), cronSchedules=["0 * * * *"]
+        )
+        mgr.set_workspace.assert_called_once_with(str(new_dir))
+        mgr.init_workspace.assert_called_once_with(workspace=str(new_dir))
+        migrate.assert_called_once_with(
+            str(old_dir), str(new_dir), ["0 * * * *"]
+        )
+
+    def test_workspace_update_bare_id_initializes_registered_path(self, tmp_path):
+        old_dir = tmp_path / "old"
+        new_dir = tmp_path / "registered"
+        old_dir.mkdir()
+        new_dir.mkdir()
+        mgr = MagicMock()
+        mgr.config.workspace = str(old_dir)
+        mgr.config.cron_schedules = []
+        mgr.init_workspace.return_value = CommandOutput(exit_code=0, stdout="ok", stderr="")
+
+        with (
+            patch("hermes.tools.get_manager", return_value=mgr),
+            patch(
+                "hermes.tools.resolve_workspace_path", return_value=str(new_dir)
+            ) as resolve,
+            patch("hermes.tools._persist_plugin_yaml", return_value="") as persist,
+            patch("hermes.cron.CrontabManager.migrate", return_value=[]) as migrate,
+        ):
+            result = json.loads(
+                handle_ws_ckpt_config(
+                    {"action": "update", "key": "workspace", "value": "ws-demo"}
+                )
+            )
+
+        assert result["success"] is True
+        assert result["output"] == "Config updated: workspace = ws-demo"
+        resolve.assert_called_once_with("ws-demo", require_absolute_path_or_id=True)
+        persist.assert_called_once_with(workspace="ws-demo", cronSchedules=[])
+        mgr.set_workspace.assert_called_once_with("ws-demo")
+        mgr.init_workspace.assert_called_once_with(workspace=str(new_dir))
+        migrate.assert_called_once_with(str(old_dir), "ws-demo", [])
+
+    def test_workspace_update_treats_already_initialized_as_success(self, tmp_path):
+        result, mgr, _old_dir, new_dir, persist, _migrate = self._update_workspace(
+            tmp_path,
+            CommandOutput(
+                exit_code=1,
+                stdout="",
+                stderr="\x1b[31mError [AlreadyInitialized]: workspace is already registered\x1b[0m",
+            ),
+        )
+
+        assert result["success"] is True
+        assert result["output"] == f"Config updated: workspace = {new_dir}"
+        assert "WARNING" not in result["output"]
+        persist.assert_called_once_with(
+            workspace=str(new_dir), cronSchedules=["0 * * * *"]
+        )
+        mgr.set_workspace.assert_called_once_with(str(new_dir))
+        mgr.init_workspace.assert_called_once_with(workspace=str(new_dir))
+
+    def test_workspace_update_init_failure_persists_and_warns_with_recovery(self, tmp_path):
+        diagnostic = "Error [InvalidPath]: path does not exist: /missing"
+        result, mgr, old_dir, new_dir, persist, migrate = self._update_workspace(
+            tmp_path, CommandOutput(exit_code=1, stdout="", stderr=diagnostic + "\n")
+        )
+
+        assert result["success"] is True
+        output = result["output"]
+        assert output.startswith(f"Config updated: workspace = {new_dir}")
+        assert f"WARNING: workspace setup failed for {new_dir}" in output
+        assert diagnostic in output
+        assert "ws-ckpt init --workspace" in output
+        assert str(new_dir) in output
+        persist.assert_called_once_with(
+            workspace=str(new_dir), cronSchedules=["0 * * * *"]
+        )
+        mgr.set_workspace.assert_called_once_with(str(new_dir))
+        mgr.init_workspace.assert_called_once_with(workspace=str(new_dir))
+        migrate.assert_called_once_with(
+            str(old_dir), str(new_dir), ["0 * * * *"]
+        )
+
+    def test_workspace_update_init_failure_uses_stdout_and_keeps_cron_warnings_after(
+        self, tmp_path
+    ):
+        cron_warning = "WARNING: Failed to install cron entries for /new."
+        result, *_ = self._update_workspace(
+            tmp_path,
+            CommandOutput(exit_code=1, stdout="daemon is not running\n", stderr=""),
+            migrate_warnings=[cron_warning],
+        )
+
+        assert result["success"] is True
+        output = result["output"]
+        assert "WARNING: workspace setup failed for" in output
+        assert "daemon is not running" in output
+        assert cron_warning in output
+        assert output.index("workspace setup failed") < output.index(cron_warning)
 
 
 # ---------------------------------------------------------------------------

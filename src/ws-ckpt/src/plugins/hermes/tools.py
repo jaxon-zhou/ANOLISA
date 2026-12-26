@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 from typing import Any, Dict, Optional, Tuple
@@ -28,6 +29,7 @@ from .checkpoint_manager import (
     cwd_inside_workspace,
     cwd_inside_workspace_reason,
     get_manager,
+    init_workspace_failure,
     plugin_config_lock,
     workspace_registration_path,
     resolve_workspace_path,
@@ -673,7 +675,7 @@ def _update_plugin_config(key: str, value: Any) -> str:
         # session would then be refused by the same guard — switching the
         # config now would silently point the plugin at a workspace it
         # cannot operate on. Mirrors the autoCheckpoint branch above.
-        _, rejection = _resolve_and_check_workspace_cwd(
+        resolved_path, rejection = _resolve_and_check_workspace_cwd(
             new_path, require_absolute_path_or_id=True
         )
         if rejection:
@@ -687,7 +689,19 @@ def _update_plugin_config(key: str, value: Any) -> str:
             return _err(f"Failed to persist config: {err}")
         mgr.set_workspace(new_path)
         warnings = CrontabManager.migrate(old_path, new_path, cron_map)
+        init_failure = init_workspace_failure(
+            mgr.init_workspace(workspace=resolved_path)
+        )
         msg = f"Config updated: workspace = {new_path}"
+        if init_failure is not None:
+            recovery = shlex.quote(resolved_path)
+            msg += (
+                f"\n\nWARNING: workspace setup failed for {new_path}: {init_failure}. "
+                "Default checkpoint and rollback (including preview) and automatic "
+                "session checkpoints are paused. Check the daemon and workspace, "
+                "then retry the same configuration from a session outside that "
+                f"directory, or run `ws-ckpt init --workspace {recovery}`."
+            )
         if warnings:
             msg += "\n\n" + "\n".join(warnings)
         return _ok(msg)

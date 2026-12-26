@@ -43,6 +43,32 @@ class CommandOutput:
     stderr: str
 
 
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+
+
+def init_already_registered(output: CommandOutput) -> bool:
+    """Return True only when the CLI's first diagnostic confirms registration."""
+    if output.exit_code == 0:
+        return False
+    stderr = _ANSI_ESCAPE_RE.sub("", output.stderr)
+    return stderr.startswith("Error [AlreadyInitialized]:")
+
+
+def init_workspace_failure(output: CommandOutput) -> Optional[str]:
+    """Return the CLI diagnostic when workspace init failed, else None.
+
+    An AlreadyInitialized diagnostic means the workspace is registered and
+    usable, so callers treat it as a successful initialization.
+    """
+    if output.exit_code == 0 or init_already_registered(output):
+        return None
+    return (
+        output.stderr.strip()
+        or output.stdout.strip()
+        or f"ws-ckpt init exited with code {output.exit_code}"
+    )
+
+
 @dataclass
 class CheckpointResult:
     """Result of a checkpoint creation attempt."""
