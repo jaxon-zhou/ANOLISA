@@ -293,6 +293,20 @@ def test_latest_rejects_conflict_with_fresh_index_entry(tmp_path):
     assert snapshot.latest() == ""
 
 
+def test_latest_rejects_conflict_with_fresh_bom_index_entry(tmp_path):
+    snapshot = SessionSnapshot(tmp_path)
+    custom = tmp_path / "custom.jsonl"
+    _write_header(custom, "other")
+    _stamp(custom, 1)
+    (tmp_path / "sessions.json").write_text(
+        json.dumps(
+            {"agent:main:openai:turn": {"sessionId": "current", "updatedAt": 42}}
+        ),
+        encoding="utf-8-sig",
+    )
+    assert snapshot.latest() == ""
+
+
 def test_latest_rejects_conflict_with_updated_index_entry(tmp_path):
     index = tmp_path / "sessions.json"
     index.write_text(
